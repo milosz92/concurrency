@@ -2,14 +2,19 @@ using System;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
 using Dapper;
+using StackExchange.Redis;
 
 var workerId = args.Length > 0 ? args[0] : Guid.NewGuid().ToString()[..8];
 var random = new Random();
 
 Console.WriteLine($"=== WORKER {workerId} ===");
-Console.WriteLine("Processing commands and updating salary\n");
+Console.WriteLine("Processing commands with Valkey distributed lock\n");
 
 var connectionString = "Server=localhost,1433;Database=RaceConditionDemo;User Id=sa;Password=YourStrong!Passw0rd;TrustServerCertificate=True;";
+
+var valkeyConnection = await ConnectionMultiplexer.ConnectAsync("localhost:6379");
+var redis = valkeyConnection.GetDatabase();
+Console.WriteLine($"[Worker {workerId}] Connected to Valkey\n");
 
 Console.WriteLine("Waiting for commands to be ready...");
 await WaitForCommandsAsync(connectionString);
@@ -21,7 +26,7 @@ var startupDelay = random.Next(0, 500);
 await Task.Delay(startupDelay);
 
 Console.WriteLine($"[Worker {workerId}] STARTING NOW!\n");
-await ProcessCommandsAsync(connectionString, workerId);
+await ProcessCommandsAsync(connectionString, workerId, redis);
 
 Console.WriteLine("\n=== FINAL RESULT ===");
 await ShowFinalResultAsync(connectionString, workerId);
@@ -46,65 +51,88 @@ async Task WaitForCommandsAsync(string connStr)
     }
 }
 
-async Task ProcessCommandsAsync(string connStr, string wId)
+async Task ProcessCommandsAsync(string connStr, string wId, IDatabase redisDb)
 {
     while (true)
     {
         using var connection = new SqlConnection(connStr);
         await connection.OpenAsync();
 
-        // Set READ UNCOMMITTED isolation level to allow dirty reads
         await connection.ExecuteAsync("SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED");
 
-        var command = await connection.QueryFirstOrDefaultAsync<Command>(
-            "SELECT TOP 1 Id, IncrementValue FROM Commands ORDER BY Id");
+        var lockKey = "salary:lock";
+        var lockValue = Guid.NewGuid().ToString();
+        var lockExpiry = TimeSpan.FromSeconds(10);
 
-        if (command == null)
+        await AcquireLockAsync(redisDb, lockKey, lockValue, lockExpiry);
+
+        try
         {
-            Console.WriteLine($"[Worker {wId}] No more commands. Done!");
-            break;
-        }
+            var command = await connection.QueryFirstOrDefaultAsync<Command>(
+                "SELECT TOP 1 Id, IncrementValue FROM Commands ORDER BY Id");
 
-        await ProcessCommandWithRaceCondition(connection, command, wId);
+            if (command == null)
+            {
+                Console.WriteLine($"[Worker {wId}] No more commands. Done!");
+                break;
+            }
+
+            await ProcessCommand(connection, command, wId);
+        }
+        finally
+        {
+            await ReleaseLockAsync(redisDb, lockKey, lockValue);
+        }
         
-        // Random delay between commands to create more race condition opportunities
-        var delay = random.Next(1, 10);
-        await Task.Delay(delay);
+        await Task.Delay(random.Next(1, 10));
     }
 }
 
-async Task ProcessCommandWithRaceCondition(SqlConnection connection, Command command, string wId)
+async Task AcquireLockAsync(IDatabase redisDb, string lockKey, string lockValue, TimeSpan expiry)
+{
+    while (!await redisDb.StringSetAsync(lockKey, lockValue, expiry, When.NotExists))
+    {
+        await Task.Delay(50);
+    }
+}
+
+async Task ReleaseLockAsync(IDatabase redisDb, string lockKey, string lockValue)
+{
+    var script = @"
+        if redis.call('get', KEYS[1]) == ARGV[1] then
+            return redis.call('del', KEYS[1])
+        else
+            return 0
+        end";
+    
+    await redisDb.ScriptEvaluateAsync(script, new RedisKey[] { lockKey }, new RedisValue[] { lockValue });
+}
+
+async Task ProcessCommand(SqlConnection connection, Command command, string wId)
 {
     Console.WriteLine($"[Worker {wId}] Processing command {command.Id}: +{command.IncrementValue}");
 
-    // Random delay before reading to create different timings
     await Task.Delay(random.Next(0, 20));
 
-    // Step 1: Read current salary WITH NOLOCK to allow concurrent reads
     var currentSalary = await connection.ExecuteScalarAsync<int>(
         "SELECT CurrentValue FROM Salary WITH (NOLOCK) WHERE Id = 1");
 
     Console.WriteLine($"[Worker {wId}]   Read salary: {currentSalary}");
 
-    // Step 2: Random processing time - creates overlapping windows
     var processingTime = random.Next(50, 200);
     await Task.Delay(processingTime);
 
-    // Step 3: Calculate new value
     var newSalary = currentSalary + command.IncrementValue;
     Console.WriteLine($"[Worker {wId}]   Calculated: {newSalary}");
 
-    // Random delay before writing
     await Task.Delay(random.Next(0, 30));
 
-    // Step 4: Write the new value (THIS WILL OVERWRITE OTHER WORKERS' UPDATES!)
     await connection.ExecuteAsync(
         "UPDATE Salary SET CurrentValue = @newValue, LastUpdated = GETDATE() WHERE Id = 1",
         new { newValue = newSalary });
 
     Console.WriteLine($"[Worker {wId}]   Wrote: {newSalary}");
 
-    // Step 5: Delete the processed command
     await connection.ExecuteAsync(
         "DELETE FROM Commands WHERE Id = @id",
         new { id = command.Id });
@@ -136,7 +164,7 @@ async Task ShowFinalResultAsync(string connStr, string wId)
     }
     else
     {
-        Console.WriteLine($"\nCorrect result (or got lucky!)");
+        Console.WriteLine($"\nCorrect result!");
     }
 }
 

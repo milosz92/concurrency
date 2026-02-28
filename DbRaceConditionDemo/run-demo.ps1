@@ -1,8 +1,9 @@
-# Race Condition Demo Runner
+# Race Condition Demo with Valkey
 # This script runs 1 CommandSender and 3 Worker instances
 
 Write-Host "========================================" -ForegroundColor Cyan
 Write-Host "  Database Race Condition Demo" -ForegroundColor Cyan
+Write-Host "  WITH Valkey Distributed Lock" -ForegroundColor Green
 Write-Host "========================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -45,12 +46,10 @@ Write-Host "========================================" -ForegroundColor Green
 Write-Host "All applications started!" -ForegroundColor Green
 Write-Host "========================================" -ForegroundColor Green
 Write-Host ""
-Write-Host "?? Demo Flow:" -ForegroundColor Cyan
+Write-Host "Demo Flow:" -ForegroundColor Cyan
 Write-Host "1. Workers are waiting for commands..." -ForegroundColor White
 Write-Host "2. CommandSender will initialize DB and send 500 commands" -ForegroundColor White
 Write-Host "3. All workers will start processing AT THE SAME TIME" -ForegroundColor White
-Write-Host "4. Watch for RACE CONDITION in the worker windows!" -ForegroundColor White
-Write-Host ""
-Write-Host "Expected result: 125250 (sum of 1..500)" -ForegroundColor Yellow
-Write-Host "Race condition = Wrong result!" -ForegroundColor Red
+Write-Host "4. Valkey distributed lock prevents race conditions!" -ForegroundColor Green
+Write-Host "5. Result should be CORRECT: 125250" -ForegroundColor Green
 Write-Host ""
