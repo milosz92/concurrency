@@ -1,6 +1,0 @@
-@ChannelApiExample_HostAddress = http://localhost:5014
-
-GET {{ChannelApiExample_HostAddress}}/weatherforecast/
-Accept: application/json
-
-###
