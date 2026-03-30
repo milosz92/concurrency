@@ -24,18 +24,15 @@ public class AuditLogHandler : INotificationHandler<ProductCreatedEvent>
 
         var auditLog = new AuditLog
         {
-            Id = Guid.NewGuid(),
             EntityId = notification.ProductId,
             EntityType = "Product",
             Action = "Created",
             PerformedBy = notification.PerformedBy,
-            Timestamp = DateTime.UtcNow,
             NewValue = $"{notification.Name} - ${notification.Price}"
         };
 
-        // Save audit log (this happens asynchronously, doesn't block the API response)
         await _auditRepository.CreateAsync(auditLog);
 
-        _logger.LogInformation("Audit log {AuditId} saved for product {ProductId}", auditLog.Id, notification.ProductId);
+        _logger.LogInformation("Audit log saved for product {ProductId}", notification.ProductId);
     }
 }
